@@ -1,0 +1,98 @@
+#!/bin/bash
+
+# ===============================
+# MENU-BASED AUTO ANTI-DDoS TOOL
+# ===============================
+
+# Must run as root
+if [ "$EUID" -ne 0 ]; then
+    echo "Run with sudo: sudo ./anti_ddos_menu.sh"
+    exit
+fi
+
+THRESHOLD=50      # Connections per IP before block
+INTERVAL=5        # Seconds between scans
+RUNNING=0         # Auto-detect status
+
+# Install required tools
+install_tools() {
+    echo "[+] Installing required packages..."
+    apt update -y
+    apt install -y net-tools iptables curl
+    echo "[+] Done."
+}
+
+# Monitor connections
+monitor_connections() {
+    echo "[+] Live connections (Top IPs):"
+    netstat -ntu | awk '{print $5}' | cut -d: -f1 | grep -v '^$' | sort | uniq -c | sort -n
+}
+
+# Block IP manually
+block_ip() {
+    read -p "Enter IP to block: " ip
+    iptables -A INPUT -s "$ip" -j DROP
+    echo "[+] Blocked $ip"
+    get_location "$ip"
+}
+
+# Get IP location
+get_location() {
+    ip=$1
+    echo "[+] Finding location for $ip..."
+    curl -s "https://ipinfo.io/$ip/json" | grep -E '"ip"|"city"|"region"|"country"'
+}
+
+# Auto-detect & block DDoS
+auto_detect() {
+    if [[ $RUNNING -eq 1 ]]; then
+        echo "[!] Auto-detect already running."
+        return
+    fi
+
+    echo "[+] Starting Auto DDoS Detection (Ctrl+C to stop)..."
+    RUNNING=1
+
+    while true; do
+        netstat -ntu | awk '{print $5}' | cut -d: -f1 | grep -v '^$' | sort | uniq -c | sort -nr | while read count ip; do
+            if [[ $count -gt $THRESHOLD ]]; then
+                if ! iptables -L INPUT -v -n | grep -q "$ip"; then
+                    iptables -A INPUT -s "$ip" -j DROP
+                    echo "[!] DDoS detected from $ip ($count connections) → Blocked"
+                    get_location "$ip"
+                fi
+            fi
+        done
+        sleep $INTERVAL
+    done
+}
+
+# Flush all rules
+flush_rules() {
+    iptables -F
+    echo "[+] All rules cleared."
+}
+
+# Menu loop
+while true; do
+    echo ""
+    echo "==== ANTI-DDoS MENU ===="
+    echo "1. Install Requirements"
+    echo "2. Monitor Connections"
+    echo "3. Block an IP"
+    echo "4. Start Auto DDoS Detection"
+    echo "5. Flush All Rules"
+    echo "6. Exit"
+    echo "========================"
+    read -p "Select option: " choice
+
+    case $choice in
+        1) install_tools ;;
+        2) monitor_connections ;;
+        3) block_ip ;;
+        4) auto_detect ;;
+        5) flush_rules ;;
+        6) exit ;;
+        *) echo "Invalid option" ;;
+    esac
+done
